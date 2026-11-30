@@ -1,10 +1,13 @@
+import { getLanguage, t } from './i18n.js';
+
 // Talks to the Express API (same origin, so the session cookie is sent automatically).
 // The server is the source of truth for who is logged in; currentUser is only a cache
 // for rendering. Editing it in dev tools does not grant access to any API.
 let currentUser = null;
 
 export async function apiRequest(path, { method = 'GET', body } = {}) {
-    const options = { method, credentials: 'same-origin', headers: {} };
+    // X-Language: the server answers error messages in the language chosen in Settings.
+    const options = { method, credentials: 'same-origin', headers: { 'X-Language': getLanguage() } };
 
     if (body instanceof FormData) {
         options.body = body; // browser sets the multipart boundary itself
@@ -17,7 +20,7 @@ export async function apiRequest(path, { method = 'GET', body } = {}) {
     try {
         response = await fetch(`/api${path}`, options);
     } catch {
-        throw new Error('Could not reach the server. Check your connection and try again.');
+        throw new Error(t('common.networkError'));
     }
 
     let result = null;
@@ -28,7 +31,7 @@ export async function apiRequest(path, { method = 'GET', body } = {}) {
     }
 
     if (!response.ok || result?.success === false) {
-        const error = new Error(result?.message || `Request failed (${response.status}).`);
+        const error = new Error(result?.message || t('common.requestFailed', { status: response.status }));
         error.status = response.status;
         throw error;
     }
@@ -69,4 +72,8 @@ export async function logout() {
     } catch {
         // already logged out server-side; nothing else to do
     }
+}
+
+export function changePassword(currentPassword, newPassword) {
+    return apiRequest('/users/me/password', { method: 'POST', body: { currentPassword, newPassword } });
 }

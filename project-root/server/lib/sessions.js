@@ -53,7 +53,7 @@ export function readSessionCookie(req) {
 export async function findSessionUser(token) {
     const { rows } = await query(
         `SELECT u.id, u.email, u.role, u.company_id, u.is_active,
-                c.vendor_code, c.vendor_name, c.status AS company_status
+                c.vendor_code, c.short_code, c.vendor_name, c.status AS company_status
            FROM sessions s
            JOIN users u ON u.id = s.user_id
            LEFT JOIN companies c ON c.id = u.company_id
@@ -65,4 +65,13 @@ export async function findSessionUser(token) {
 
 export async function deleteExpiredSessions() {
     await query('DELETE FROM sessions WHERE expires_at <= now()');
+}
+
+// After a password change: sign out every other browser, keep this one.
+export async function deleteOtherSessions(req, userId) {
+    const token = readSessionCookie(req);
+    await query(
+        'DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2',
+        [userId, token ? hashToken(token) : '']
+    );
 }

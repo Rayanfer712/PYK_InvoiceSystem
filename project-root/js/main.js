@@ -1,18 +1,22 @@
 import { TopBarComponent } from './Views/components/TopBar.js';
 import { SidebarComponent } from './Views/components/SideBar.js?v=2';
-import { addInvoice, attachInvoiceModalListeners, updateInvoice, UserView } from './Views/User/UserView.js?v=7';
+import { attachInvoiceModalListeners, UserView } from './Views/User/UserView.js?v=8';
 import { UserProfileView } from './Views/User/UserProfileView.js?v=2';
 import { LoginView } from './Views/Login/LoginView.js';
 import { RegistrationView } from './Views/Registration/RegistrationView.js';
 import { collectRegistrationData } from './Views/Registration/registrationState.js';
 import { submitRegistration } from './Views/Registration/registrationService.js';
-import { TreasuryView } from './Views/Treasury/TreasuryView.js?v=1';
+import { TreasuryView } from './Views/Treasury/TreasuryView.js?v=5';
 import { VerificationView } from './Views/AP_Verification/APVeriView.js';
-import { apiRequest, getCurrentUser, initAuth, login, logout } from './authService.js';
+import { AdminView } from './Views/Admin/AdminView.js';
+import { SettingsView } from './Views/Settings/SettingsView.js';
+import { t } from './i18n.js';
+import { apiRequest, changePassword, getCurrentUser, initAuth, login, logout } from './authService.js';
 const appContainer = document.getElementById('app');
 let registrationStep = 1;
 let registrationData = {};
 let loginNotice = '';
+let settingsNotice = '';
 
 // Which views each role may open, and where each lands after login. The API enforces
 // the same rules server-side; this only keeps people off screens they cannot use.
@@ -20,14 +24,14 @@ const roleHomeViews = {
     vendor: 'user',
     verification: 'ap-verification',
     treasury: 'treasury',
-    admin: 'ap-verification'
+    admin: 'admin'
 };
 
 const roleAllowedViews = {
-    vendor: ['user', 'profile'],
-    verification: ['ap-verification', 'profile'],
-    treasury: ['treasury', 'profile'],
-    admin: ['user', 'ap-verification', 'treasury', 'profile']
+    vendor: ['user', 'profile', 'settings'],
+    verification: ['ap-verification', 'profile', 'settings'],
+    treasury: ['treasury', 'profile', 'settings'],
+    admin: ['admin', 'user', 'ap-verification', 'treasury', 'profile', 'settings']
 };
 
 function getRoleHomeView(role) {
@@ -60,9 +64,9 @@ function resetSelect(select, placeholder) {
 async function loadRegionOptions(select, path, placeholder) {
     try {
         const options = await apiRequest(path);
-        setSelectOptions(select, options, options.length ? placeholder : 'No locations available');
+        setSelectOptions(select, options, options.length ? placeholder : t('region.none'));
     } catch {
-        resetSelect(select, 'Could not load locations');
+        resetSelect(select, t('region.failed'));
     }
 }
 
@@ -78,20 +82,20 @@ async function attachLocationListeners() {
     }
 
     async function loadCities(provinceId) {
-        resetSelect(citySelect, 'Loading...');
-        resetSelect(villageSelect, 'Choose a village');
-        await loadRegionOptions(citySelect, `/regions/provinces/${encodeURIComponent(provinceId)}/cities`, 'Choose a city/regency');
+        resetSelect(citySelect, t('common.loading'));
+        resetSelect(villageSelect, t('region.chooseVillage'));
+        await loadRegionOptions(citySelect, `/regions/provinces/${encodeURIComponent(provinceId)}/cities`, t('region.chooseCity'));
     }
 
     async function loadVillages(cityId) {
-        resetSelect(villageSelect, 'Loading...');
-        await loadRegionOptions(villageSelect, `/regions/cities/${encodeURIComponent(cityId)}/villages`, 'Choose a village');
+        resetSelect(villageSelect, t('common.loading'));
+        await loadRegionOptions(villageSelect, `/regions/cities/${encodeURIComponent(cityId)}/villages`, t('region.chooseVillage'));
     }
 
     provinceSelect.addEventListener('change', () => loadCities(provinceSelect.value));
     citySelect.addEventListener('change', () => loadVillages(citySelect.value));
 
-    await loadRegionOptions(provinceSelect, '/regions/provinces', 'Choose a province');
+    await loadRegionOptions(provinceSelect, '/regions/provinces', t('region.chooseProvince'));
 
     const { province, cityRegency, village } = registrationData;
     if (province) {
@@ -119,13 +123,70 @@ function restoreRegistrationFields() {
                 field.required = false;
                 field.insertAdjacentHTML(
                     'afterend',
-                    `<p class="login-file-kept">Selected: ${escapeHtml(value.name)} (choose again to replace)</p>`
+                    `<p class="login-file-kept">${escapeHtml(t('register.fileKept', { name: value.name }))}</p>`
                 );
             }
         } else if (field.type === 'checkbox') {
             field.checked = value === 'on' || value === true;
         } else {
             field.value = value;
+        }
+    });
+}
+
+// Profile page: show/hide the change-password form and submit it to the API.
+function attachPasswordFormListeners() {
+    const toggleButton = document.querySelector('.change-password-button');
+    const form = document.querySelector('.password-form');
+    const message = form?.querySelector('.password-message');
+    const submitButton = form?.querySelector('button[type="submit"]');
+
+    if (!toggleButton || !form || !message || !submitButton) {
+        return;
+    }
+
+    function showMessage(text, kind) {
+        message.textContent = text;
+        message.dataset.kind = kind;
+        message.hidden = false;
+    }
+
+    function setOpen(isOpen) {
+        form.hidden = !isOpen;
+        toggleButton.setAttribute('aria-expanded', String(isOpen));
+        if (isOpen) {
+            form.reset();
+            message.hidden = true;
+            form.querySelector('input')?.focus();
+        }
+    }
+
+    toggleButton.addEventListener('click', () => setOpen(form.hidden));
+    form.querySelector('.password-cancel-button')?.addEventListener('click', () => setOpen(false));
+
+    form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const currentPassword = form.elements.currentPassword.value;
+        const newPassword = form.elements.newPassword.value;
+
+        if (newPassword !== form.elements.confirmPassword.value) {
+            showMessage(t('profile.mismatch'), 'error');
+            return;
+        }
+        if (newPassword === currentPassword) {
+            showMessage(t('profile.sameAsOld'), 'error');
+            return;
+        }
+
+        submitButton.disabled = true;
+        try {
+            await changePassword(currentPassword, newPassword);
+            form.reset();
+            showMessage(t('profile.changed'), 'success');
+        } catch (error) {
+            showMessage(error.message, 'error');
+        } finally {
+            submitButton.disabled = false;
         }
     });
 }
@@ -162,10 +223,17 @@ function renderApp(activeView = 'user', authMode = 'login') {
         return;
     }
 
-    const sidebar = isLoginView ? null : SidebarComponent(() => renderApp('profile'), currentUser);
+    const sidebar = isLoginView ? null : SidebarComponent({
+        user: currentUser,
+        pages: (roleAllowedViews[userRole] ?? []).filter((view) => !['profile', 'settings'].includes(view)),
+        activeView,
+        onNavigate: (view) => renderApp(view)
+    });
     let currentView = '';
     let treasuryView = null;
     let verificationView = null;
+    let adminView = null;
+    let settingsView = null;
 
     if (isLoginView) {
         currentView = authMode === 'register'
@@ -175,9 +243,16 @@ function renderApp(activeView = 'user', authMode = 'login') {
     } else if (userRole) {
         if (activeView === 'profile') {
             currentView = UserProfileView(currentUser);
+        } else if (activeView === 'settings') {
+            settingsView = SettingsView(settingsNotice);
+            settingsNotice = '';
+            currentView = settingsView.html;
         } else if (activeView === 'treasury') {
             treasuryView = TreasuryView();
             currentView = treasuryView.html;
+        } else if (activeView === 'admin') {
+            adminView = AdminView();
+            currentView = adminView.html;
         } else if (activeView === 'ap-verification') {
             verificationView = VerificationView();
             currentView = verificationView.html;
@@ -197,6 +272,11 @@ function renderApp(activeView = 'user', authMode = 'login') {
     sidebar?.attachListeners();
     treasuryView?.attachListeners();
     verificationView?.attachListeners();
+    adminView?.attachListeners();
+    settingsView?.attachListeners(() => {
+        settingsNotice = t('settings.saved');
+        renderApp('settings');
+    });
     if (isLoginView && authMode === 'register') {
         restoreRegistrationFields();
     }
@@ -204,14 +284,11 @@ function renderApp(activeView = 'user', authMode = 'login') {
         attachLocationListeners();
     }
     if (activeView === 'user') {
-        attachInvoiceModalListeners((invoice, isResubmission) => {
-            if (isResubmission) {
-                updateInvoice(invoice);
-            } else {
-                addInvoice(invoice);
-            }
-            renderApp('user');
-        });
+        attachInvoiceModalListeners();
+    }
+
+    if (activeView === 'settings') {
+        document.querySelector(".back-home-button")?.addEventListener("click", () => renderApp(getRoleHomeView(userRole)));
     }
 
     if (activeView === 'profile') {
@@ -220,6 +297,7 @@ function renderApp(activeView = 'user', authMode = 'login') {
             await logout();
             goToLogin();
         });
+        attachPasswordFormListeners();
     }
 
     if (isLoginView) {
@@ -268,8 +346,8 @@ function renderApp(activeView = 'user', authMode = 'login') {
                 }
 
                 if (isRegistering) {
-                    const result = await submitRegistration({ ...registrationData, ...currentData });
-                    goToLogin(result.message);
+                    await submitRegistration({ ...registrationData, ...currentData });
+                    goToLogin(t('login.registered'));
                     return;
                 }
 
@@ -280,7 +358,7 @@ function renderApp(activeView = 'user', authMode = 'login') {
                 const homeView = getRoleHomeView(user.role);
 
                 if (!homeView) {
-                    throw new Error(`No dashboard is configured for the "${user.role}" role.`);
+                    throw new Error(t('login.noDashboard', { role: user.role }));
                 }
 
                 renderApp(homeView);
