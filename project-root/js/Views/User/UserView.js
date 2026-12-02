@@ -1,325 +1,345 @@
-//Temporary Invoice Database
-const invoices = [
-    {
-        id: "INV-001",
-        supplierName: "Main branch",
-        poNumber: "PO-2026-001",
-        documentStatus: "Missing",
-        status: "Pending",
-        notes: "Awaiting review",
-        price: "",
-        supplierNumber: "",
-        files: {},
-    },
-    {
-        id: "INV-002",
-        supplierName: "Accepted supplier",
-        poNumber: "PO-2026-002",
-        documentStatus: "Finished",
-        status: "Accepted",
-        notes: "Approved for payment",
-        price: "2450",
-        supplierNumber: "SUP-002",
-        files: {
-            "purchase-order": "accepted-purchase-order.pdf",
-            "good-receipt": "accepted-good-receipt.pdf",
-            "supplier-invoice": "accepted-supplier-invoice.pdf",
-            "travel-note": "accepted-travel-note.pdf",
-            notes: "accepted-notes.pdf",
-        },
-    },
-    {
-        id: "INV-003",
-        supplierName: "Declined supplier",
-        poNumber: "PO-2026-003",
-        documentStatus: "Missing",
-        status: "Declined",
-        notes: "Invoice supplier document is missing",
-        price: "1800",
-        supplierNumber: "SUP-003",
-        files: {
-            "purchase-order": "declined-purchase-order.pdf",
-            "good-receipt": "declined-good-receipt.pdf",
-            "supplier-invoice": "",
-            "travel-note": "declined-travel-note.pdf",
-            notes: "declined-notes.pdf",
-        },
-    },
+import { apiRequest } from '../../authService.js';
+import { t } from '../../i18n.js';
+
+// Vendor dashboard: the vendor's own invoices, loaded from the API.
+// "Add new invoice" submits a new one; a rejected ("Tidak Sesuai") invoice can be
+// opened, fixed and resubmitted; everything else opens read-only.
+
+function statusLabel(status) {
+    return t(`status.${status}`);
+}
+
+// form field name -> API field name / document type
+const TEXT_FIELDS = {
+    'branch-name': 'branchName',
+    'price': 'amount',
+    'po-number': 'poNumber',
+    'invoice-number': 'invoiceNumber',
+    'vendor-note': 'vendorNote'
+};
+const FILE_FIELDS = [
+    { name: 'purchase-order', apiField: 'purchaseOrder', type: 'purchase_order', required: true },
+    { name: 'good-receipt', apiField: 'goodsReceipt', type: 'goods_receipt', required: true },
+    { name: 'supplier-invoice', apiField: 'supplierInvoice', type: 'supplier_invoice', required: true },
+    { name: 'travel-note', apiField: 'deliveryNote', type: 'delivery_note', required: true },
+    { name: 'tax-invoice', apiField: 'taxInvoice', type: 'tax_invoice', required: true },
+    { name: 'notes', apiField: 'notesDocument', type: 'notes', required: false }
 ];
 
-//Protects from commands being made
+let invoices = [];
+
 function escapeHtml(value) {
-    return String(value)
-        .replaceAll("&", "&amp;")
-        .replaceAll("<", "&lt;")
-        .replaceAll(">", "&gt;")
-        .replaceAll('"', "&quot;")
-        .replaceAll("'", "&#039;");
+    return String(value ?? '')
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#039;');
 }
 
-function getFileNames(invoice) {
-    return invoice.files ?? {};
+function rupiah(value) {
+    return `Rp ${Number(value ?? 0).toLocaleString('id-ID', { maximumFractionDigits: 2 })}`;
 }
 
-// Display for the Userview
+function renderRows() {
+    if (!invoices.length) {
+        return `<tr><td colspan="7">${escapeHtml(t('vendor.empty'))}</td></tr>`;
+    }
+    return invoices.map((invoice, index) => `
+        <tr>
+            <td>${escapeHtml(invoice.invoice_code)}</td>
+            <td>${escapeHtml(invoice.branch_name)}</td>
+            <td>${escapeHtml(invoice.po_number)}<br><small>${escapeHtml(invoice.invoice_number)}</small></td>
+            <td>${rupiah(invoice.amount)}</td>
+            <td><span class="table-status">${escapeHtml(statusLabel(invoice.status))}</span></td>
+            <td>${escapeHtml(invoice.status === 'rejected' ? invoice.ap_note : (invoice.revision > 1 ? t('common.revision', { n: invoice.revision }) : '-'))}</td>
+            <td><button class="table-action" type="button" data-invoice-index="${index}">
+                ${invoice.status === 'rejected' ? t('vendor.revise') : t('vendor.view')}
+            </button></td>
+        </tr>
+    `).join('');
+}
+
+// Display for the vendor dashboard
 export function UserView() {
     return `
-        <section class="box top-box" aria-label="Invoice actions">
+        <section class="box top-box" >
             <button class="invoice-button" type="button" aria-controls="invoice-modal" aria-expanded="false">
                 <span class="invoice-button-mark" aria-hidden="true">+</span>
-                <span>Add new invoice</span>
+                <span>${t('vendor.add')}</span>
             </button>
         </section>
-        <section class="box center-box" aria-label="Invoices">
+        <section class="box center-box" aria-label="${t('vendor.tableCaption')}">
             <div class="invoice-table-wrapper">
                 <table class="invoice-table">
-                    <caption class="visually-hidden">Invoice list</caption>
+                    <caption class="visually-hidden">${t('vendor.tableCaption')}</caption>
                     <thead>
                         <tr>
-                            <th scope="col">ID</th>
-                            <th scope="col">Branch name</th>
-                            <th scope="col">No. PO &amp; Invoice</th>
-                            <th scope="col">Status</th>
-                            <th scope="col">Notes</th>
-                            <th scope="col">Action</th>
+                            <th scope="col">${t('vendor.col.id')}</th>
+                            <th scope="col">${t('vendor.col.branch')}</th>
+                            <th scope="col">${escapeHtml(t('vendor.col.po'))}</th>
+                            <th scope="col">${t('vendor.col.total')}</th>
+                            <th scope="col">${t('vendor.col.status')}</th>
+                            <th scope="col">${t('vendor.col.notes')}</th>
+                            <th scope="col">${t('vendor.col.action')}</th>
                         </tr>
                     </thead>
-                    <tbody>
-                    
-                        ${invoices.map((invoice) => `
-                            <tr>
-                                <td><input type="text" value="${escapeHtml(invoice.id)}" aria-label="ID"></td> 
-                                <td><input type="text" value="${escapeHtml(invoice.supplierName)}" aria-label="Branch name"></td>
-                                <td><input type="text" value="${escapeHtml(invoice.poNumber)}" aria-label="No. PO and Invoice"></td>
-                                <td><span class="table-status">${escapeHtml(invoice.status)}</span></td>
-                                <td><input type="text" value="${escapeHtml(invoice.notes)}" aria-label="Notes"></td>
-                                <td><button class="table-action" type="button" data-invoice-index="${invoices.indexOf(invoice)}">View</button></td>
-                            </tr>
-                        `).join("")}
+                    <tbody class="invoice-table-body">
+                        <tr><td colspan="7">${t('common.loading')}</td></tr>
                     </tbody>
                 </table>
             </div>
         </section>
         <div class="invoice-modal-backdrop" aria-hidden="true"></div>
-        <section class="invoice-modal" id="invoice-modal" role="dialog" aria-modal="true" aria-labelledby="invoice-modal-title" aria-hidden="true" inert>  
+        <section class="invoice-modal" id="invoice-modal" role="dialog" aria-modal="true" aria-labelledby="invoice-modal-title" aria-hidden="true" inert>
             <header class="invoice-modal-header">
-                <h2 id="invoice-modal-title">Add new invoice</h2>
-                <button class="invoice-modal-close" type="button" aria-label="Close invoice form">X</button>
+                <h2 id="invoice-modal-title">${t('vendor.modal.add')}</h2>
+                <button class="invoice-modal-close" type="button" aria-label="${t('vendor.modal.close')}">X</button>
             </header>
             <form class="invoice-form">
+                <p class="invoice-form-review" hidden></p>
                 <div class="invoice-form-body">
                     <fieldset class="invoice-details">
-                        <legend>Invoice details</legend>
+                        <legend>${t('vendor.details')}</legend>
                         <label>
-                            Supplier name
-                            <input type="text" name="supplier-name" required>
+                            ${t('vendor.branch')}
+                            <input type="text" name="branch-name" maxlength="200" required>
                         </label>
                         <label>
-                            Price
-                            <input type="number" name="price" min="0" step="0.01" required>
+                            ${t('vendor.price')}
+                            <input type="number" name="price" min="1" step="0.01" required>
                         </label>
                         <label>
-                            PO number
-                            <input type="text" name="po-number" required>
+                            ${t('vendor.po')}
+                            <input type="text" name="po-number" maxlength="200" required>
                         </label>
                         <label>
-                            Supplier number
-                            <input type="text" name="supplier-number" required>
+                            ${t('vendor.invoiceNumber')}
+                            <input type="text" name="invoice-number" maxlength="200" required>
+                        </label>
+                        <label>
+                            ${t('vendor.note')}
+                            <input type="text" name="vendor-note" maxlength="1000">
                         </label>
                     </fieldset>
                     <fieldset class="invoice-documents">
-                        <legend>Documents</legend>
-                        <label class="file-field">
-                            PDF Purchase order
-                            <input type="file" name="purchase-order" accept=".pdf,application/pdf" required>
-                        </label>
-                        <label class="file-field">
-                            PDF Good receipt
-                            <input type="file" name="good-receipt" accept=".pdf,application/pdf" required>
-                        </label>
-                        <label class="file-field">
-                            Invoice supplier
-                            <input type="file" name="supplier-invoice" accept=".pdf,application/pdf" required>
-                        </label>
-                        <label class="file-field">
-                            Travel note
-                            <input type="file" name="travel-note" accept=".pdf,application/pdf" required>
-                        </label>
-                        <label class="file-field">
-                            Notes
-                            <input type="file" name="notes" required>
-                        </label>
+                        <legend>${t('vendor.documents')}</legend>
+                        ${FILE_FIELDS.map((file) => `
+                            <label class="file-field">
+                                ${escapeHtml(t(`vendor.file.${file.name}`))}
+                                <input type="file" name="${file.name}" accept=".pdf,application/pdf" ${file.required ? 'required' : ''}>
+                            </label>
+                        `).join('')}
                     </fieldset>
                 </div>
+                <p class="invoice-form-message" role="alert" hidden></p>
                 <div class="invoice-form-actions">
-                    <button class="invoice-cancel" type="button">Cancel</button>
-                    <button class="invoice-submit" type="submit">Submit</button>
+                    <button class="invoice-cancel" type="button">${t('common.cancel')}</button>
+                    <button class="invoice-submit" type="submit">${t('vendor.submit')}</button>
                 </div>
             </form>
         </section>
     `;
 }
 
-export function attachInvoiceModalListeners(onSubmit) {
-    const invoiceButton = document.querySelector(".invoice-button");
-    const modalBackdrop = document.querySelector(".invoice-modal-backdrop");
-    const modal = document.querySelector(".invoice-modal");
-    const closeButton = document.querySelector(".invoice-modal-close");
-    const cancelButton = document.querySelector(".invoice-cancel");
-    const invoiceForm = document.querySelector(".invoice-form");
-    const submitButton = document.querySelector(".invoice-submit");
-    const modalTitle = document.querySelector("#invoice-modal-title");
-    const firstInput = modal?.querySelector("input");
-    let activeInvoice = null;
+// Loads the vendor's invoices and wires the table + modal. Call after UserView() is in the page.
+export function attachInvoiceModalListeners() {
+    const tableBody = document.querySelector('.invoice-table-body');
+    const invoiceButton = document.querySelector('.invoice-button');
+    const modalBackdrop = document.querySelector('.invoice-modal-backdrop');
+    const modal = document.querySelector('.invoice-modal');
+    const closeButton = document.querySelector('.invoice-modal-close');
+    const cancelButton = document.querySelector('.invoice-cancel');
+    const invoiceForm = document.querySelector('.invoice-form');
+    const submitButton = document.querySelector('.invoice-submit');
+    const modalTitle = document.querySelector('#invoice-modal-title');
+    const reviewNote = document.querySelector('.invoice-form-review');
+    const formMessage = document.querySelector('.invoice-form-message');
 
-    if (!invoiceButton || !modalBackdrop || !modal || !closeButton || !cancelButton || !invoiceForm || !submitButton || !modalTitle) {
+    if (!tableBody || !invoiceButton || !modalBackdrop || !modal || !closeButton || !cancelButton
+        || !invoiceForm || !submitButton || !modalTitle || !reviewNote || !formMessage) {
         return;
     }
 
-    function setModalMode(mode) {
-        const isAddMode = mode === "add";
-        const isDeclinedMode = mode === "declined";
-        const isReadOnly = !isAddMode && !isDeclinedMode;
-        modalTitle.textContent = isAddMode
-            ? "Add new invoice"
-            : isDeclinedMode
-                ? "Resubmit declined invoice"
-                : "View invoice";
-        submitButton.hidden = isReadOnly;
-        cancelButton.textContent = isReadOnly ? "Close" : "Cancel";
+    let activeInvoice = null;
 
-        invoiceForm.querySelectorAll("input").forEach((input) => {
-            input.disabled = isReadOnly || (isDeclinedMode && input.name !== "supplier-invoice");
+    function showMessage(text) {
+        formMessage.textContent = text;
+        formMessage.hidden = !text;
+    }
+
+    async function loadInvoices() {
+        try {
+            invoices = await apiRequest('/invoices');
+            tableBody.innerHTML = renderRows();
+        } catch (error) {
+            tableBody.innerHTML = `<tr><td colspan="7">${escapeHtml(t('common.loadFailed', { error: error.message }))}</td></tr>`;
+        }
+    }
+
+    // Shows the current file (with a link to open it) next to each document input.
+    function showExistingFiles(invoiceDetail) {
+        const documents = new Map((invoiceDetail?.documents ?? []).map((doc) => [doc.document_type, doc]));
+        FILE_FIELDS.forEach((file) => {
+            const field = invoiceForm.elements[file.name].closest('.file-field');
+            const doc = documents.get(file.type);
+            field.querySelector('.file-name')?.remove();
+            field.classList.toggle('file-selected', Boolean(doc));
+            if (invoiceDetail) {
+                const fileName = document.createElement(doc ? 'a' : 'span');
+                fileName.className = 'file-name';
+                fileName.textContent = doc ? doc.original_name : t('vendor.noFile');
+                if (doc) {
+                    fileName.href = doc.url;
+                    fileName.target = '_blank';
+                    fileName.rel = 'noopener';
+                }
+                field.append(fileName);
+            }
         });
     }
 
-    function setModalOpen(isOpen, mode = "add") {
-        document.body.classList.toggle("invoice-modal-open", isOpen);
-        invoiceButton.setAttribute("aria-expanded", String(isOpen));
-        modal.setAttribute("aria-hidden", String(!isOpen));
+    function setModalMode(mode) {
+        const isAddMode = mode === 'add';
+        const isRevisionMode = mode === 'revision';
+        const isReadOnly = !isAddMode && !isRevisionMode;
+
+        modalTitle.textContent = isAddMode
+            ? t('vendor.modal.add')
+            : isRevisionMode ? t('vendor.modal.revise') : t('vendor.modal.view');
+        submitButton.hidden = isReadOnly;
+        submitButton.textContent = isRevisionMode ? t('vendor.resubmit') : t('vendor.submit');
+        cancelButton.textContent = isReadOnly ? t('common.close') : t('common.cancel');
+
+        invoiceForm.querySelectorAll('input').forEach((input) => {
+            input.disabled = isReadOnly;
+            if (input.type === 'file') {
+                // New invoices need the 5 required PDFs; a revision only uploads what changed.
+                const file = FILE_FIELDS.find((f) => f.name === input.name);
+                input.required = isAddMode && file.required;
+            }
+        });
+    }
+
+    function setModalOpen(isOpen, mode = 'add') {
+        document.body.classList.toggle('invoice-modal-open', isOpen);
+        invoiceButton.setAttribute('aria-expanded', String(isOpen));
+        modal.setAttribute('aria-hidden', String(!isOpen));
         modal.inert = !isOpen;
+        showMessage('');
 
         if (isOpen) {
             setModalMode(mode);
-            firstInput?.focus();
+            invoiceForm.querySelector('input:not([disabled])')?.focus();
         } else {
             activeInvoice = null;
-            setModalMode("add");
             invoiceButton.focus();
         }
     }
 
-    invoiceButton.addEventListener("click", () => {
+    invoiceButton.addEventListener('click', () => {
         invoiceForm.reset();
-        invoiceForm.querySelectorAll(".file-field").forEach((field) => field.classList.remove("file-selected"));
-        invoiceForm.querySelectorAll(".file-name").forEach((fileName) => fileName.remove());
-        setModalOpen(true);
+        reviewNote.hidden = true;
+        showExistingFiles(null);
+        setModalOpen(true, 'add');
     });
-    closeButton.addEventListener("click", () => setModalOpen(false));
-    cancelButton.addEventListener("click", () => setModalOpen(false));
-    modalBackdrop.addEventListener("click", () => setModalOpen(false));
+    closeButton.addEventListener('click', () => setModalOpen(false));
+    cancelButton.addEventListener('click', () => setModalOpen(false));
+    modalBackdrop.addEventListener('click', () => setModalOpen(false));
 
-    document.querySelectorAll(".table-action").forEach((viewButton) => {
-        viewButton.addEventListener("click", () => {
-            const invoice = invoices[Number(viewButton.dataset.invoiceIndex)];
-            if (!invoice) {
-                return;
-            }
+    tableBody.addEventListener('click', async (event) => {
+        const viewButton = event.target.closest('.table-action');
+        const invoice = invoices[Number(viewButton?.dataset.invoiceIndex)];
+        if (!invoice) {
+            return;
+        }
 
-            activeInvoice = invoice;
-            invoiceForm.elements["supplier-name"].value = invoice.supplierName;
-            invoiceForm.elements.price.value = invoice.price ?? "";
-            invoiceForm.elements["po-number"].value = invoice.poNumber;
-            invoiceForm.elements["supplier-number"].value = invoice.supplierNumber ?? "";
+        let detail;
+        try {
+            detail = await apiRequest(`/invoices/${encodeURIComponent(invoice.id)}`);
+        } catch (error) {
+            window.alert(error.message);
+            return;
+        }
 
-            invoiceForm.querySelectorAll(".file-field").forEach((field) => {
-                const fileInput = field.querySelector('input[type="file"]');
-                const fileName = getFileNames(invoice)[fileInput.name] ?? "No file provided";
-                field.classList.toggle("file-selected", fileName !== "No file provided");
-                field.querySelector(".file-name")?.remove();
-                const fileNameElement = document.createElement("span");
-                fileNameElement.className = "file-name";
-                fileNameElement.textContent = fileName;
-                field.append(fileNameElement);
-            });
+        invoiceForm.reset();
+        activeInvoice = detail;
+        invoiceForm.elements['branch-name'].value = detail.branch_name;
+        invoiceForm.elements.price.value = Number(detail.amount);
+        invoiceForm.elements['po-number'].value = detail.po_number;
+        invoiceForm.elements['invoice-number'].value = detail.invoice_number;
+        invoiceForm.elements['vendor-note'].value = detail.vendor_note ?? '';
+        showExistingFiles(detail);
 
-            setModalOpen(true, invoice.status === "Declined" ? "declined" : "view");
-        });
+        const reviewLines = [t('vendor.statusLine', { status: statusLabel(detail.status) })];
+        if (detail.ap_note) {
+            reviewLines.push(t('vendor.apNote', { note: detail.ap_note }));
+        }
+        if (detail.status === 'paid') {
+            reviewLines.push(t('vendor.paidVia', { method: detail.payment_method, reference: detail.payment_reference }));
+        }
+        reviewNote.textContent = reviewLines.join(' · ');
+        reviewNote.hidden = false;
+
+        setModalOpen(true, detail.status === 'rejected' ? 'revision' : 'view');
     });
 
-    invoiceForm.addEventListener("submit", (event) => {
+    invoiceForm.addEventListener('submit', async (event) => {
         event.preventDefault();
-        if (activeInvoice && activeInvoice.status !== "Declined") {
+        const isRevision = activeInvoice?.status === 'rejected';
+        if (activeInvoice && !isRevision) {
             return;
         }
         if (!invoiceForm.reportValidity()) {
             return;
         }
 
-        const formData = new FormData(invoiceForm);
-        const fileFields = ["purchase-order", "good-receipt", "supplier-invoice", "travel-note", "notes"];
-        const files = fileFields.map((fieldName) => formData.get(fieldName));
-        const existingFiles = getFileNames(activeInvoice ?? {});
-        const submittedFiles = Object.fromEntries(fileFields.map((fieldName, index) => [
-            fieldName,
-            files[index]?.name || existingFiles[fieldName] || "",
-        ]));
-        const filesToValidate = activeInvoice?.status === "Declined"
-            ? [files[fileFields.indexOf("supplier-invoice")]]
-            : files;
-        const nonPdfFile = filesToValidate.find((file) => file && (!file.type.includes("pdf") && !file.name.toLowerCase().endsWith(".pdf")));
-        if (nonPdfFile) {
-            window.alert("Please upload PDF files only.");
-            return;
+        const body = new FormData();
+        for (const [formName, apiName] of Object.entries(TEXT_FIELDS)) {
+            body.append(apiName, invoiceForm.elements[formName].value.trim());
+        }
+        for (const file of FILE_FIELDS) {
+            const chosen = invoiceForm.elements[file.name].files[0];
+            if (!chosen) {
+                continue;
+            }
+            if (!chosen.type.includes('pdf') && !chosen.name.toLowerCase().endsWith('.pdf')) {
+                showMessage(t('common.notPdf', { name: chosen.name }));
+                return;
+            }
+            if (chosen.size > 5 * 1024 * 1024) {
+                showMessage(t('common.fileTooLarge', { name: chosen.name }));
+                return;
+            }
+            body.append(file.apiField, chosen, chosen.name);
         }
 
-        const fileNames = Object.values(submittedFiles)
-            .join(", ");
-
-        const submittedInvoice = activeInvoice
-            ? {
-                ...activeInvoice,
-                status: "Pending",
-                documentStatus: "Finished",
-                files: submittedFiles,
-                notes: `Price: ${activeInvoice.price} | Files: ${fileNames}`,
-            }
-            : {
-                id: `INV-${String(invoices.length + 1).padStart(3, "0")}`,
-                supplierName: formData.get("supplier-name"),
-                poNumber: formData.get("po-number"),
-                price: formData.get("price"),
-                supplierNumber: formData.get("supplier-number"),
-                documentStatus: "Finished",
-                status: "Pending",
-                notes: `Price: ${formData.get("price")} | Files: ${fileNames}`,
-                files: submittedFiles,
-            };
-        const isResubmission = Boolean(activeInvoice);
-        setModalOpen(false);
-        onSubmit?.(submittedInvoice, isResubmission);
+        submitButton.disabled = true;
+        try {
+            await apiRequest(
+                isRevision ? `/invoices/${encodeURIComponent(activeInvoice.id)}/resubmit` : '/invoices',
+                { method: 'POST', body }
+            );
+            setModalOpen(false);
+            await loadInvoices();
+        } catch (error) {
+            showMessage(error.message);
+        } finally {
+            submitButton.disabled = false;
+        }
     });
 
-    modal.querySelectorAll('input[type="file"]').forEach((fileInput) => {
-        fileInput.addEventListener("change", () => {
-            fileInput.closest(".file-field")?.classList.toggle("file-selected", fileInput.files.length > 0);
+    invoiceForm.querySelectorAll('input[type="file"]').forEach((fileInput) => {
+        fileInput.addEventListener('change', () => {
+            fileInput.closest('.file-field')?.classList.toggle('file-selected', fileInput.files.length > 0);
         });
     });
 
-    document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape" && document.body.classList.contains("invoice-modal-open")) {
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && document.body.classList.contains('invoice-modal-open')) {
             setModalOpen(false);
         }
     });
-}
 
-export function addInvoice(invoice) {
-    invoices.push(invoice);
-}
-
-export function updateInvoice(invoice) {
-    const invoiceIndex = invoices.findIndex((currentInvoice) => currentInvoice.id === invoice.id);
-    if (invoiceIndex !== -1) {
-        invoices[invoiceIndex] = invoice;
-    }
+    loadInvoices();
 }
